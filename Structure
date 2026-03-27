@@ -1,0 +1,23 @@
+chatbot_si_v1/
+│
+├── data/pdfs
+│   
+├── storage/
+│   ├── docs.json
+│   └── index.faiss
+│   
+├── src/
+│   ├── chat_engine.py
+│   ├── retriever.py
+│   ├── generator.py
+│   ├── prompts.py
+│   ├── memory.py
+│   ├── telegram_bot.py
+│   ├── utils.py
+│   └── logger.py
+│
+├── logs/
+│
+├── index.py
+├── main.py
+└── .env
