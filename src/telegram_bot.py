@@ -23,7 +23,7 @@ class TelegramBot:
         self,
         token: str,
         chat_engine: ChatEngine,
-        bot_name: str = "Chatbot Normativa Admisiones UNAL"
+        bot_name: str = "Asistente Inteligente de Normativa Estudiantil UNAL"
     ):
         """
         :param token: token del bot de Telegram
@@ -80,8 +80,8 @@ class TelegramBot:
 
         welcome_text = (
             f"👋 Hola, soy *{self.bot_name}*.\n\n"
-            "Estoy conectado a un sistema RAG con documentos indexados.\n"
-            "Puedes hacerme preguntas sobre el contenido de los PDFs cargados.\n\n"
+            "Estoy conectado a un sistema RAG con base de datos vectorial y LLM local.\n"
+            "Puedes hacerme preguntas sobre el contenido de la Normativa Estudiantil.\n\n"
             "Comandos disponibles:\n"
             "/help - Ver ayuda\n"
             "/reset - Reiniciar memoria conversacional\n"
@@ -99,10 +99,10 @@ class TelegramBot:
         help_text = (
             "📘 *Ayuda de uso*\n\n"
             "Puedes preguntarme cosas como:\n"
-            "- ¿Cuál es el horario de soporte?\n"
+            "- ¿Cuales son las normativas de admision regular para pregrado?\n"
+            "- ¿Cual es el proceso de admisión regular para los programas de doctorado?\n"
             "- Resume el documento X\n"
-            "- ¿Qué dice el PDF sobre garantías?\n"
-            "- ¿Y eso aplica los sábados?\n\n"
+            "- ¿Cual es el articulo para X?\n\n"
             "Comandos:\n"
             "/start - Mensaje de bienvenida\n"
             "/help - Mostrar esta ayuda\n"

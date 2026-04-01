@@ -13,7 +13,7 @@ class OllamaGenerator:
         self,
         model_name: str = "llama3",
         base_url: str = "http://localhost:11434/api/generate",
-        timeout: int = 90,
+        timeout: int = 300,
         temperature: float = 0.2,
         top_p: float = 0.9,
         num_predict: int = 220,

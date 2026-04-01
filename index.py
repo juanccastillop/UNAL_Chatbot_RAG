@@ -1,7 +1,6 @@
 import os
 import json
-import math
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Tuple
 
 import faiss
 import numpy as np
@@ -21,8 +20,8 @@ DOCS_PATH = os.path.join(STORAGE_FOLDER, "docs.json")
 
 EMBEDDING_MODEL_NAME = "intfloat/multilingual-e5-base"
 
-CHUNK_SIZE = 800         # caracteres por chunk
-CHUNK_OVERLAP = 120      # solapamiento entre chunks
+CHUNK_SIZE = 1200        # mejor para contexto documental
+CHUNK_OVERLAP = 250      # más solapamiento para no cortar listas/artículos
 
 
 # =========================
@@ -30,9 +29,6 @@ CHUNK_OVERLAP = 120      # solapamiento entre chunks
 # =========================
 
 def ensure_storage_folder() -> None:
-    """
-    Crea la carpeta de almacenamiento si no existe.
-    """
     os.makedirs(STORAGE_FOLDER, exist_ok=True)
 
 
@@ -47,7 +43,12 @@ def normalize_text(text: str) -> str:
     text = text.replace("\r", "\n")
     text = text.replace("\t", " ")
 
-    # Colapsar múltiples espacios
+    # Quitar múltiples espacios pero conservar cierta legibilidad
+    lines = [line.strip() for line in text.split("\n")]
+    lines = [line for line in lines if line]
+    text = "\n".join(lines)
+
+    # Colapsar espacios repetidos dentro de línea
     text = " ".join(text.split())
 
     return text.strip()
@@ -56,9 +57,6 @@ def normalize_text(text: str) -> str:
 def extract_text_from_pdf(pdf_path: str) -> List[Dict[str, Any]]:
     """
     Extrae texto página por página desde un PDF.
-
-    :param pdf_path: ruta del PDF
-    :return: lista de páginas con metadatos
     """
     pages_data = []
 
@@ -84,35 +82,97 @@ def extract_text_from_pdf(pdf_path: str) -> List[Dict[str, Any]]:
     return pages_data
 
 
-def split_text_into_chunks(text: str, chunk_size: int, overlap: int) -> List[str]:
+def build_full_document_with_page_map(pages: List[Dict[str, Any]]) -> Tuple[str, List[Dict[str, int]]]:
     """
-    Divide texto en chunks con solapamiento.
+    Une todas las páginas en un solo texto continuo y construye un mapa
+    para saber aproximadamente en qué página cae cada chunk.
 
-    :param text: texto de entrada
-    :param chunk_size: tamaño del chunk en caracteres
-    :param overlap: solapamiento entre chunks
-    :return: lista de chunks
+    Retorna:
+    - full_text
+    - page_map: lista de dicts con {page, start, end}
+    """
+    full_parts = []
+    page_map = []
+    cursor = 0
+
+    for page_data in pages:
+        page_text = page_data["text"].strip()
+        if not page_text:
+            continue
+
+        start = cursor
+        full_parts.append(page_text)
+        cursor += len(page_text)
+        end = cursor
+
+        page_map.append({
+            "page": page_data["page"],
+            "start": start,
+            "end": end
+        })
+
+        # separador entre páginas
+        full_parts.append("\n\n")
+        cursor += 2
+
+    full_text = "".join(full_parts).strip()
+    return full_text, page_map
+
+
+def find_page_for_position(position: int, page_map: List[Dict[str, int]]) -> int:
+    """
+    Dado un índice de posición dentro del texto completo,
+    devuelve la página aproximada correspondiente.
+    """
+    for item in page_map:
+        if item["start"] <= position <= item["end"]:
+            return item["page"]
+
+    if page_map:
+        return page_map[-1]["page"]
+
+    return 1
+
+
+def split_text_into_chunks(text: str, chunk_size: int, overlap: int) -> List[Dict[str, Any]]:
+    """
+    Divide texto en chunks con solapamiento, intentando no cortar
+    brutalmente en mitad de palabra o frase.
+
+    Retorna lista de dicts:
+    - text
+    - start_char
+    - end_char
     """
     if not text:
         return []
 
     if len(text) <= chunk_size:
-        return [text]
+        return [{
+            "text": text,
+            "start_char": 0,
+            "end_char": len(text)
+        }]
 
     chunks = []
     start = 0
+    step = chunk_size - overlap
 
     while start < len(text):
-        end = start + chunk_size
-        chunk = text[start:end].strip()
+        end = min(start + chunk_size, len(text))
+        chunk_text = text[start:end].strip()
 
-        if chunk:
-            chunks.append(chunk)
+        if chunk_text:
+            chunks.append({
+                "text": chunk_text,
+                "start_char": start,
+                "end_char": end
+            })
 
-        start += (chunk_size - overlap)
-
-        if start >= len(text):
+        if end >= len(text):
             break
+
+        start += step
 
     return chunks
 
@@ -120,9 +180,7 @@ def split_text_into_chunks(text: str, chunk_size: int, overlap: int) -> List[str
 def build_documents_from_pdfs(pdf_folder: str) -> List[Dict[str, Any]]:
     """
     Lee todos los PDFs de la carpeta y genera chunks con metadatos.
-
-    :param pdf_folder: carpeta donde están los PDFs
-    :return: lista de documentos/chunks
+    ESTA VERSIÓN CHUNKEA POR DOCUMENTO COMPLETO, NO POR PÁGINA AISLADA.
     """
     all_docs = []
     chunk_counter = 0
@@ -147,29 +205,38 @@ def build_documents_from_pdfs(pdf_folder: str) -> List[Dict[str, Any]]:
             print("   ⚠️ No se pudo extraer texto útil.")
             continue
 
+        # 1) unir todas las páginas del documento
+        full_text, page_map = build_full_document_with_page_map(pages)
+
+        # 2) chunking sobre el documento completo
+        doc_chunks = split_text_into_chunks(
+            text=full_text,
+            chunk_size=CHUNK_SIZE,
+            overlap=CHUNK_OVERLAP
+        )
+
         doc_chunk_count = 0
 
-        for page_data in pages:
-            page_text = page_data["text"]
-            page_chunks = split_text_into_chunks(
-                text=page_text,
-                chunk_size=CHUNK_SIZE,
-                overlap=CHUNK_OVERLAP
-            )
+        for local_chunk_index, chunk_data in enumerate(doc_chunks):
+            chunk_text = chunk_data["text"]
+            start_char = chunk_data["start_char"]
 
-            for local_chunk_index, chunk_text in enumerate(page_chunks):
-                doc = {
-                    "chunk_id": chunk_counter,
-                    "source": page_data["source"],
-                    "page": page_data["page"],
-                    "total_pages": page_data["total_pages"],
-                    "chunk_index_in_page": local_chunk_index,
-                    "text": chunk_text
-                }
+            approx_page = find_page_for_position(start_char, page_map)
 
-                all_docs.append(doc)
-                chunk_counter += 1
-                doc_chunk_count += 1
+            doc = {
+                "chunk_id": chunk_counter,
+                "source": pdf_file,
+                "page": approx_page,  # página aproximada del inicio del chunk
+                "total_pages": pages[0]["total_pages"] if pages else "?",
+                "chunk_index_in_page": local_chunk_index,
+                "text": chunk_text,
+                "start_char": chunk_data["start_char"],
+                "end_char": chunk_data["end_char"]
+            }
+
+            all_docs.append(doc)
+            chunk_counter += 1
+            doc_chunk_count += 1
 
         print(f"   ✅ Chunks generados: {doc_chunk_count}")
 
@@ -180,10 +247,6 @@ def prepare_texts_for_embedding(docs: List[Dict[str, Any]], use_e5_format: bool 
     """
     Prepara los textos para embedding.
     E5 funciona mejor con prefijo 'passage:'
-
-    :param docs: lista de documentos
-    :param use_e5_format: si usar formato E5
-    :return: lista de textos listos para embedding
     """
     texts = []
 
@@ -199,12 +262,6 @@ def prepare_texts_for_embedding(docs: List[Dict[str, Any]], use_e5_format: bool 
 
 
 def create_faiss_index(embeddings: np.ndarray) -> faiss.IndexFlatL2:
-    """
-    Crea índice FAISS L2.
-
-    :param embeddings: matriz numpy [n_docs, dim]
-    :return: índice FAISS
-    """
     dim = embeddings.shape[1]
     index = faiss.IndexFlatL2(dim)
     index.add(embeddings)
@@ -212,20 +269,11 @@ def create_faiss_index(embeddings: np.ndarray) -> faiss.IndexFlatL2:
 
 
 def save_docs_json(docs: List[Dict[str, Any]], output_path: str) -> None:
-    """
-    Guarda docs estructurados en JSON.
-
-    :param docs: lista de chunks
-    :param output_path: ruta de salida
-    """
     with open(output_path, "w", encoding="utf-8") as f:
         json.dump(docs, f, ensure_ascii=False, indent=2)
 
 
 def print_summary(docs: List[Dict[str, Any]]) -> None:
-    """
-    Imprime resumen final del corpus.
-    """
     sources = {}
     for doc in docs:
         source = doc["source"]

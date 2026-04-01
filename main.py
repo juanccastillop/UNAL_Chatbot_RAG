@@ -77,7 +77,7 @@ def initialize_system(config: dict):
     generator = OllamaGenerator(
         model_name=config["ollama_model"],
         base_url=config["ollama_url"],
-        timeout=120
+        timeout=300
     )
 
     # 5. ChatEngine
